@@ -1,0 +1,1044 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WordPress Revision Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+textarea.small{min-height:110px}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>WordPress Revision Doctor</h1><p>Audit a WordPress post revisions CSV export for posts over a revision cap, stale revisions, high revision ratios, unknown authors, and autosave bloat.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the WordPress post revisions export CSV</label>
+<textarea id="input" spellcheck="false" placeholder="Paste a WordPress post revisions export CSV here, or load the sample."></textarea>
+<label>Options</label>
+<div class="grid">
+<div><label for="opt-max">Max revisions <span class="hint">(--max-revisions)</span></label><input type="number" id="opt-max" step="1" value="10"></div>
+<div><label for="opt-retention">Retention days <span class="hint">(--retention-days)</span></label><input type="number" id="opt-retention" step="1" value="365"></div>
+<div><label for="opt-ratio">Ratio limit <span class="hint">(--ratio-limit)</span></label><input type="text" id="opt-ratio" value="3"></div>
+<div><label for="opt-asof">As of date <span class="hint">(--as-of, blank means now)</span></label><input type="text" id="opt-asof" value="2026-12-03" placeholder="2026-12-03"></div>
+<div><label for="opt-format">Output <span class="hint">(--json)</span></label><select id="opt-format"><option value="text">Text</option><option value="json">JSON</option></select></div>
+</div>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/wp-revision-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of wp_revision_doctor.py. No DOM access in this block.
+// Counts the Python CLI keeps as arbitrary precision ints are BigInts here,
+// and timestamps are {micro, y, mo, d, h, mi}: BigInt microseconds since the
+// epoch (the UTC instant) plus the wall-clock fields as written, which is
+// what strftime in the CLI reports.
+var PY_WS_CLASS = "\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+var PY_STRIP_RE = new RegExp("^[" + PY_WS_CLASS + "]+|[" + PY_WS_CLASS + "]+$", "g");
+function pyStrip(s) { return String(s).replace(PY_STRIP_RE, ""); }
+function cpLen(s) { return Array.from(String(s)).length; }
+function padRightCp(s, w) {
+  s = String(s);
+  var n = cpLen(s);
+  while (n < w) { s += " "; n++; }
+  return s;
+}
+function padLeftCp(s, w) {
+  s = String(s);
+  var n = cpLen(s);
+  while (n < w) { s = " " + s; n++; }
+  return s;
+}
+function truncCp(s, n) { return Array.from(String(s)).slice(0, n).join(""); }
+function cmpPyStr(a, b) {
+  var aa = Array.from(String(a)), bb = Array.from(String(b));
+  var n = Math.min(aa.length, bb.length);
+  for (var i = 0; i < n; i++) {
+    var ca = aa[i].codePointAt(0), cb = bb[i].codePointAt(0);
+    if (ca !== cb) return ca < cb ? -1 : 1;
+  }
+  if (aa.length === bb.length) return 0;
+  return aa.length < bb.length ? -1 : 1;
+}
+var NON_PRINTABLE_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Zs}]/u;
+function pyIsPrintable(ch, cp) {
+  if (cp === 0x20) return true;
+  return !NON_PRINTABLE_RE.test(ch);
+}
+function hexPad(cp, w) {
+  var h = cp.toString(16);
+  while (h.length < w) h = "0" + h;
+  return h;
+}
+function pyRepr(s) {
+  // Mirrors CPython repr() of a str.
+  s = String(s);
+  var quote = "'";
+  if (s.indexOf("'") >= 0 && s.indexOf('"') < 0) quote = '"';
+  var out = quote;
+  for (const ch of s) {
+    var cp = ch.codePointAt(0);
+    if (ch === quote || ch === "\\") out += "\\" + ch;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (pyIsPrintable(ch, cp)) out += ch;
+    else if (cp < 0x100) out += "\\x" + hexPad(cp, 2);
+    else if (cp < 0x10000) out += "\\u" + hexPad(cp, 4);
+    else out += "\\U" + hexPad(cp, 8);
+  }
+  return out + quote;
+}
+// CSV parsing with CPython csv module semantics (lenient quoting, CR, LF or
+// CRLF row endings, quotes only special at the start of a field). A line
+// with no characters at all yields a zero-field row, like the csv module.
+function parseCsvRows(text) {
+  text = String(text).replace(/^\uFEFF/, "");
+  var rows = [], row = [], field = "";
+  var state = 0; // 0 = start of field, 1 = in field, 2 = in quoted field, 3 = quote seen in quoted field
+  var skipLF = false, touched = false;
+  function endField() { row.push(field); field = ""; }
+  function endRow() {
+    if (!touched && row.length === 0 && field === "") rows.push([]);
+    else { endField(); rows.push(row); }
+    row = []; touched = false;
+  }
+  for (var i = 0; i < text.length; i++) {
+    var ch = text[i];
+    if (skipLF) { skipLF = false; if (ch === "\n") continue; }
+    if (state === 2) {
+      if (ch === '"') state = 3;
+      else field += ch;
+      continue;
+    }
+    if (state === 3) {
+      if (ch === '"') { field += '"'; state = 2; continue; }
+      state = 1;
+    }
+    if (ch === ",") { endField(); state = 0; touched = true; continue; }
+    if (ch === "\r" || ch === "\n") {
+      endRow(); state = 0;
+      if (ch === "\r") skipLF = true;
+      continue;
+    }
+    if (state === 0 && ch === '"') { state = 2; touched = true; continue; }
+    field += ch; state = 1; touched = true;
+  }
+  if (state !== 0 || row.length > 0 || field !== "") endRow();
+  return rows;
+}
+function isLeap(y) { return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; }
+var MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+function validDate(y, mo, d) {
+  if (y < 1 || y > 9999 || mo < 1 || mo > 12 || d < 1) return false;
+  var dim = MONTH_DAYS[mo - 1] + (mo === 2 && isLeap(y) ? 1 : 0);
+  return d <= dim;
+}
+function daysFromCivil(y, m, d) {
+  var yy = m <= 2 ? y - 1 : y;
+  var era = Math.floor(yy / 400);
+  var yoe = yy - era * 400;
+  var mp = (m + 9) % 12;
+  var doy = Math.floor((153 * mp + 2) / 5) + d - 1;
+  var doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+function civilFromDays(z) {
+  z += 719468;
+  var era = Math.floor(z / 146097);
+  var doe = z - era * 146097;
+  var yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  var y = yoe + era * 400;
+  var doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  var mp = Math.floor((5 * doy + 2) / 153);
+  var d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  var mo = mp < 10 ? mp + 3 : mp - 9;
+  return { y: mo <= 2 ? y + 1 : y, mo: mo, d: d };
+}
+function isoWeek1Monday(y) {
+  var jan4 = daysFromCivil(y, 1, 4);
+  var dow = (((jan4 + 3) % 7) + 7) % 7; // Monday = 0; epoch day 0 was a Thursday
+  return jan4 - dow;
+}
+function isoWeeksInYear(y) {
+  var jan1 = daysFromCivil(y, 1, 1);
+  var dow = (((jan1 + 3) % 7) + 7) % 7;
+  return (dow === 3 || (dow === 2 && isLeap(y))) ? 53 : 52;
+}
+function makeTs(y, mo, d, h, mi, s, micro, offsetSec) {
+  var epochSec = daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s - (offsetSec || 0);
+  return { micro: BigInt(epochSec) * 1000000n + BigInt(micro), y: y, mo: mo, d: d, h: h, mi: mi };
+}
+function floorDivBig(a, b) {
+  var q = a / b;
+  if (a % b !== 0n && a < 0n) q -= 1n;
+  return q;
+}
+function daysBetween(asOf, ts) {
+  // (as_of - ts).days: timedelta days, floored.
+  return Number(floorDivBig(asOf.micro - ts.micro, 86400000000n));
+}
+function nowTs() {
+  var micro = BigInt(Date.now()) * 1000n;
+  var totalSec = floorDivBig(micro, 1000000n);
+  var days = floorDivBig(totalSec, 86400n);
+  var rem = totalSec - days * 86400n;
+  var c = civilFromDays(Number(days));
+  return { micro: micro, y: c.y, mo: c.mo, d: c.d, h: Number(rem / 3600n), mi: Number((rem % 3600n) / 60n) };
+}
+function p2(n) { return (n < 10 ? "0" : "") + n; }
+function fmtDate(ts) { return ts.y + "-" + p2(ts.mo) + "-" + p2(ts.d); }
+function fmtDateTime(ts) { return fmtDate(ts) + " " + p2(ts.h) + ":" + p2(ts.mi); }
+function parseIsoOffset(off) {
+  if (off === "") return 0;
+  var om = /^([+-])(\d{2})(?::?(\d{2}))?(?::?(\d{2}))?$/.exec(off);
+  if (!om) return null;
+  var oh = +om[2], omi = om[3] === undefined ? 0 : +om[3], osec = om[4] === undefined ? 0 : +om[4];
+  if (oh > 23 || omi > 59 || osec > 59) return null;
+  return (om[1] === "-" ? -1 : 1) * (oh * 3600 + omi * 60 + osec);
+}
+function parseIsoTime(t) {
+  var m = /^(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?(?:[.,](\d+))?(.*)$/.exec(t);
+  if (!m) return null;
+  var h = +m[1];
+  var mi = m[2] === undefined ? null : +m[2];
+  var sec = m[3] === undefined ? null : +m[3];
+  var micro = m[4] === undefined ? 0 : parseInt((m[4] + "000000").slice(0, 6), 10);
+  var rest = m[5];
+  if (mi === null && sec === null && m[4] === undefined && rest !== "" &&
+      !/^[+-]/.test(rest) && rest !== "Z" && rest !== "z") {
+    // Basic-format time: HH, HHMM or HHMMSS, then fraction or offset.
+    var bm = /^(\d{2})(\d{2})?(\d{2})?(?:[.,](\d+))?(.*)$/.exec(t);
+    if (!bm) return null;
+    h = +bm[1];
+    mi = bm[2] === undefined ? 0 : +bm[2];
+    sec = bm[3] === undefined ? 0 : +bm[3];
+    micro = bm[4] === undefined ? 0 : parseInt((bm[4] + "000000").slice(0, 6), 10);
+    rest = bm[5];
+  }
+  if (mi === null) mi = 0;
+  if (sec === null) sec = 0;
+  var offsetSec = parseIsoOffset(rest);
+  if (offsetSec === null) return null;
+  if (h > 23 || mi > 59 || sec > 59) return null;
+  return { h: h, mi: mi, s: sec, micro: micro, offsetSec: offsetSec };
+}
+function isoParse(s) {
+  // Mirrors datetime.fromisoformat on Python 3.11 and newer.
+  var m, y, mo, d, rest;
+  if ((m = /^(\d{4})-W(\d{2})-(\d)/.exec(s))) {
+    var wy = +m[1], wk = +m[2], wd = +m[3];
+    if (wk < 1 || wk > isoWeeksInYear(wy) || wd < 1 || wd > 7) return null;
+    var c = civilFromDays(isoWeek1Monday(wy) + (wk - 1) * 7 + (wd - 1));
+    y = c.y; mo = c.mo; d = c.d;
+    rest = s.slice(m[0].length);
+  } else if ((m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    if (!validDate(y, mo, d)) return null;
+    rest = s.slice(m[0].length);
+  } else if ((m = /^(\d{4})(\d{2})(\d{2})/.exec(s))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    if (!validDate(y, mo, d)) return null;
+    rest = s.slice(m[0].length);
+  } else return null;
+  if (rest === "") return makeTs(y, mo, d, 0, 0, 0, 0, 0);
+  var tm = parseIsoTime(rest.slice(1));
+  if (!tm) return null;
+  return makeTs(y, mo, d, tm.h, tm.mi, tm.s, tm.micro, tm.offsetSec);
+}
+var STRPTIME = [
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{1,2}):(\d{1,2})$/, kind: "ymd", time: "hms" },
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{1,2}):(\d{1,2})$/, kind: "ymd", time: "hms" },
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{1,2})$/, kind: "ymd", time: "hm" },
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})$/, kind: "ymd", time: "" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{1,2})$/, kind: "dmy", time: "hm" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{1,2})$/, kind: "mdy", time: "hm" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/, kind: "dmy", time: "" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/, kind: "mdy", time: "" }
+];
+function tryStrptime(t, spec) {
+  var m = spec.re.exec(t);
+  if (!m) return null;
+  var y, mo, d, h = 0, mi = 0, s = 0;
+  if (spec.kind === "ymd") { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else if (spec.kind === "dmy") { d = +m[1]; mo = +m[2]; y = +m[3]; }
+  else { mo = +m[1]; d = +m[2]; y = +m[3]; }
+  if (spec.time === "hms") { h = +m[4]; mi = +m[5]; s = +m[6]; }
+  else if (spec.time === "hm") { h = +m[4]; mi = +m[5]; }
+  if (!validDate(y, mo, d)) return null;
+  if (h > 23 || mi > 59 || s > 59) return null;
+  return makeTs(y, mo, d, h, mi, s, 0, 0);
+}
+function parseTimestamp(text) {
+  if (text === null || text === undefined) return null;
+  var t = pyStrip(String(text));
+  if (!t) return null;
+  var cand = t;
+  if (/[Zz]$/.test(cand)) cand = cand.slice(0, -1) + "+00:00";
+  var parsed = isoParse(cand);
+  if (parsed) return parsed;
+  for (var i = 0; i < STRPTIME.length; i++) {
+    parsed = tryStrptime(cand, STRPTIME[i]);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+function parseCount(text) {
+  // Returns {value: BigInt or null, valid: bool}, mirroring parse_count.
+  if (text === null || text === undefined) return { value: null, valid: true };
+  var t = pyStrip(String(text)).split(",").join("");
+  if (t === "") return { value: null, valid: true };
+  var m = /^([+-]?)([0-9](?:_?[0-9])*)$/.exec(t);
+  if (!m) return { value: null, valid: false };
+  var v = BigInt(m[2].replace(/_/g, ""));
+  if (m[1] === "-") v = -v;
+  if (v < 0n) return { value: null, valid: false };
+  return { value: v, valid: true };
+}
+
+function ratToDouble(num, den) {
+  // Correctly rounded double for the exact rational num/den (BigInts, den > 0),
+  // matching CPython int/int true division.
+  if (num === 0n) return 0;
+  var neg = num < 0n;
+  var a = neg ? -num : num;
+  function bitlen(x) { return x.toString(2).length; }
+  var e = bitlen(a) - bitlen(den);
+  // Adjust so that 2^e <= a/den < 2^(e+1).
+  function cmpPow(e) {
+    // Compare a/den with 2^e: returns 1, 0, -1.
+    var lhs = a, rhs = den;
+    if (e >= 0) rhs = den << BigInt(e); else lhs = a << BigInt(-e);
+    return lhs > rhs ? 1 : (lhs < rhs ? -1 : 0);
+  }
+  while (cmpPow(e) < 0) e--;
+  while (cmpPow(e + 1) >= 0) e++;
+  var shift = e - 52;
+  var q = a, d = den;
+  if (shift >= 0) d = den << BigInt(shift); else q = a << BigInt(-shift);
+  var m = q / d, r = q % d;
+  var twice = r * 2n;
+  if (twice > d || (twice === d && (m & 1n) === 1n)) m += 1n;
+  if (m === (1n << 53n)) { m >>= 1n; e++; }
+  var val = Number(m) * Math.pow(2, e - 52);
+  return neg ? -val : val;
+}
+function pyFmtFixed(x, places) {
+  // Mirrors CPython "%.<places>f" % x: round half to even on the exact
+  // binary value.
+  if (Number.isNaN(x)) return "nan";
+  if (x === Infinity) return "inf";
+  if (x === -Infinity) return "-inf";
+  var neg = x < 0 || (x === 0 && 1 / x < 0);
+  var ax = Math.abs(x);
+  var buf = new DataView(new ArrayBuffer(8));
+  buf.setFloat64(0, ax);
+  var bits = buf.getBigUint64(0);
+  var exp = Number((bits >> 52n) & 0x7ffn);
+  var frac = bits & ((1n << 52n) - 1n);
+  var mant, e2;
+  if (exp === 0) { mant = frac; e2 = -1074; }
+  else { mant = frac | (1n << 52n); e2 = exp - 1075; }
+  // scaled = ax * 10^places = mant * 5^places * 2^(e2+places)
+  var num = mant * (5n ** BigInt(places));
+  var shift = e2 + places;
+  var rounded;
+  if (shift >= 0) {
+    rounded = num << BigInt(shift);
+  } else {
+    var d = 1n << BigInt(-shift);
+    var q = num / d, r = num % d;
+    var twice = r * 2n;
+    if (twice > d || (twice === d && (q & 1n) === 1n)) q += 1n;
+    rounded = q;
+  }
+  var digits = rounded.toString();
+  if (places > 0) {
+    while (digits.length <= places) digits = "0" + digits;
+    digits = digits.slice(0, digits.length - places) + "." + digits.slice(digits.length - places);
+  }
+  return (neg ? "-" : "") + digits;
+}
+function pyFloatRepr(x) {
+  // Mirrors CPython repr(float) / json.dumps for a float.
+  if (Number.isNaN(x)) return "NaN";
+  if (x === Infinity) return "Infinity";
+  if (x === -Infinity) return "-Infinity";
+  if (x === 0) return (1 / x < 0) ? "-0.0" : "0.0";
+  var neg = x < 0;
+  var s = String(Math.abs(x));
+  var digits, exp10; // value = digits[0].digits[1:] * 10^exp10
+  var m = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/.exec(s);
+  var intPart = m[1], fracPart = m[2] || "", ePart = m[3] ? parseInt(m[3], 10) : 0;
+  var all = intPart + fracPart;
+  var firstSig = 0;
+  while (firstSig < all.length && all[firstSig] === "0") firstSig++;
+  digits = all.slice(firstSig).replace(/0+$/, "") || "0";
+  exp10 = intPart.length - 1 - firstSig + ePart;
+  var out;
+  if (exp10 < -4 || exp10 >= 16) {
+    out = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" +
+      (exp10 < 0 ? "-" : "+") + (Math.abs(exp10) < 10 ? "0" : "") + Math.abs(exp10);
+  } else if (exp10 >= digits.length - 1) {
+    out = digits + "0".repeat(exp10 - digits.length + 1) + ".0";
+  } else if (exp10 >= 0) {
+    out = digits.slice(0, exp10 + 1) + "." + digits.slice(exp10 + 1);
+  } else {
+    out = "0." + "0".repeat(-exp10 - 1) + digits;
+  }
+  return (neg ? "-" : "") + out;
+}
+function pyRound1(x) {
+  // Mirrors CPython round(x, 1).
+  if (!Number.isFinite(x)) return x;
+  return Number(pyFmtFixed(x, 1));
+}
+function commaFormat(v) {
+  // Mirrors format(v, ",d") for a BigInt.
+  var s = v.toString();
+  var neg = s.startsWith("-");
+  if (neg) s = s.slice(1);
+  var out = "";
+  while (s.length > 3) { out = "," + s.slice(-3) + out; s = s.slice(0, -3); }
+  return (neg ? "-" : "") + s + out;
+}
+function readHeader(allRows, source) {
+  if (!allRows.length) {
+    throw new Error(source + " is empty, no header row found");
+  }
+  var header = allRows[0].map(function (name) { return pyStrip(name); });
+  if (header.length) header[0] = header[0].replace(/^\uFEFF+/, "");
+  return header;
+}
+function findColumn(header, aliases) {
+  for (var i = 0; i < aliases.length; i++) {
+    if (header.indexOf(aliases[i]) >= 0) return aliases[i];
+  }
+  return null;
+}
+function rowCells(header, raw) {
+  var cells = new Map();
+  for (var j = 0; j < header.length; j++) cells.set(header[j], pyStrip(raw[j]));
+  return cells;
+}
+function cellOf(cells, column) {
+  if (column === null) return "";
+  return cells.has(column) ? cells.get(column) : "";
+}
+function isBlankRow(raw) {
+  return raw.length === 0 || raw.every(function (c) { return pyStrip(c) === ""; });
+}
+
+var KNOWN_STATUSES = ["published", "draft", "pending", "private", "trash", "scheduled", "future"];
+var PUBLISHED_STATUSES = ["published"];
+var NO_PUBLISHED_VERSION_STATUSES = ["draft", "pending", "trash"];
+var AUTOSAVE_BLOAT_STATUSES = ["draft", "pending"];
+var UNKNOWN_AUTHOR_MARKERS = ["deleted", "unknown", "removed", "former user", "user 0", "id 0", "anonymous", "guest"];
+var CHARS_PER_WORD = 5.0;
+function pyCasefold(s) {
+  return String(s).toLowerCase()
+    .replace(/ß/g, "ss").replace(/ς/g, "σ")
+    .replace(/ﬀ/g, "ff").replace(/ﬁ/g, "fi").replace(/ﬂ/g, "fl")
+    .replace(/ﬃ/g, "ffi").replace(/ﬄ/g, "ffl")
+    .replace(/ﬅ/g, "st").replace(/ﬆ/g, "st");
+}
+var WORD_CHAR_RE = /[\p{L}\p{M}\p{N}\p{Pc}_]/u;
+function isWordChar(ch) { return ch !== undefined && WORD_CHAR_RE.test(ch); }
+function splitAuthors(text) {
+  if (text === null || text === undefined) return [];
+  return String(text).split("|").join(";").split(";")
+    .map(function (part) { return pyStrip(part); })
+    .filter(function (entry) { return entry !== ""; });
+}
+function isUnknownAuthor(entry) {
+  var lowered = pyCasefold(pyStrip(String(entry)));
+  var chars = Array.from(lowered);
+  for (var i = 0; i < UNKNOWN_AUTHOR_MARKERS.length; i++) {
+    var marker = UNKNOWN_AUTHOR_MARKERS[i];
+    if (marker.indexOf(" ") >= 0) {
+      if (lowered.indexOf(marker) >= 0) return true;
+    } else {
+      var idx = lowered.indexOf(marker);
+      while (idx >= 0) {
+        var before = Array.from(lowered.slice(0, idx)).pop();
+        var after = Array.from(lowered.slice(idx + marker.length))[0];
+        if (!isWordChar(before) && !isWordChar(after)) return true;
+        idx = lowered.indexOf(marker, idx + 1);
+      }
+    }
+  }
+  return false;
+}
+function fmtDays(days) { return pyFmtFixed(days, 1); }
+function daysBetweenFloat(earlier, later) {
+  // (later - earlier).total_seconds() / 86400.0, both roundings as in CPython.
+  return ratToDouble(later.micro - earlier.micro, 1000000n) / 86400.0;
+}
+function ratioFor(post, ratioSource) {
+  var revisions = post.revisionCount;
+  if (revisions === null) return [null, null];
+  if (ratioSource === "word_count") {
+    var words = post.wordCount;
+    if (words === null) return [null, null];
+    if (words === 0n) {
+      if (revisions === 0n) return [0.0, 0n];
+      return [Infinity, 0n];
+    }
+    return [Number(revisions) / (Number(words) / 100.0), words];
+  }
+  if (ratioSource === "content_length") {
+    var length = post.contentLength;
+    if (length === null) return [null, null];
+    var estWords = Number(length) / CHARS_PER_WORD;
+    if (estWords === 0) {
+      if (revisions === 0n) return [0.0, 0];
+      return [Infinity, 0];
+    }
+    return [Number(revisions) / (estWords / 100.0), Math.trunc(estWords)];
+  }
+  return [Number(revisions), null];
+}
+function fmtRatio(ratio) {
+  if (ratio === null) return "-";
+  if (ratio === Infinity) return "inf";
+  return pyFmtFixed(ratio, 2);
+}
+function Finding(post, rule, severity, message) {
+  return { post: post, rule: rule, severity: severity, message: message };
+}
+function findingStr(f) {
+  return f.severity.toUpperCase() + " [" + f.rule + "] " + f.post + ": " + f.message;
+}
+function parsePosts(text) {
+  var allRows = parseCsvRows(text);
+  var header = readHeader(allRows, "<text>");
+  var idCol = findColumn(header, ["post_id", "post", "id"]);
+  if (idCol === null) {
+    throw new Error("<text> has no post_id column (header is: " + header.join(", ") + ")");
+  }
+  var titleCol = findColumn(header, ["title", "post_title"]);
+  var statusCol = findColumn(header, ["status", "post_status"]);
+  var revisionsCol = findColumn(header, ["revision_count", "revisions", "revision-count", "total_revisions"]);
+  var autosavesCol = findColumn(header, ["autosave_count", "autosaves", "autosave-count"]);
+  var oldestCol = findColumn(header, ["oldest_revision_date", "oldest_revision", "first_revision_date", "oldest_revision_at"]);
+  var newestCol = findColumn(header, ["newest_revision_date", "newest_revision", "last_revision_date", "newest_revision_at"]);
+  var authorsCol = findColumn(header, ["revision_authors", "authors", "revision_authors_list", "authors_list"]);
+  var editorCol = findColumn(header, ["last_editor", "editor", "last_modified_by"]);
+  var wordsCol = findColumn(header, ["word_count", "words", "wordcount"]);
+  var lengthCol = findColumn(header, ["content_length", "content_chars", "characters", "length"]);
+  var ratioSource = wordsCol !== null ? "word_count" : (lengthCol !== null ? "content_length" : "proxy");
+  var findings = [], posts = [];
+  for (var idx = 1; idx < allRows.length; idx++) {
+    var raw = allRows[idx], lineNumber = idx + 1;
+    if (isBlankRow(raw)) continue;
+    if (raw.length !== header.length) {
+      findings.push(Finding("row " + lineNumber, "malformed-row", "error",
+        "row has " + raw.length + " fields but the header has " + header.length +
+        ", so the row was skipped"));
+      continue;
+    }
+    var cells = rowCells(header, raw);
+    var postId = cellOf(cells, idCol) || "row " + lineNumber;
+    var statusCell = cellOf(cells, statusCol);
+    var post = {
+      id: postId,
+      title: cellOf(cells, titleCol),
+      status: statusCell ? statusCell.toLowerCase() : "",
+      revisionCount: null,
+      autosaveCount: 0n,
+      oldestRevisionDate: null,
+      newestRevisionDate: null,
+      revisionAuthors: cellOf(cells, authorsCol),
+      lastEditor: cellOf(cells, editorCol),
+      wordCount: null,
+      contentLength: null,
+      revisionCountInvalid: false,
+      autosaveCountInvalid: false,
+      wordCountInvalid: false,
+      contentLengthInvalid: false,
+      oldestDateInvalid: false,
+      newestDateInvalid: false,
+      line: lineNumber
+    };
+    var dateSpecs = [
+      [oldestCol, "oldestRevisionDate", "oldest_revision_date", "oldestDateInvalid"],
+      [newestCol, "newestRevisionDate", "newest_revision_date", "newestDateInvalid"]
+    ];
+    for (var di = 0; di < dateSpecs.length; di++) {
+      var dcol = dateSpecs[di][0];
+      if (dcol === null) continue;
+      var draw = cellOf(cells, dcol);
+      if (!draw) continue;
+      var dparsed = parseTimestamp(draw);
+      if (dparsed === null) {
+        post[dateSpecs[di][3]] = true;
+        findings.push(Finding(postId, "invalid-date", "error",
+          dateSpecs[di][2] + " " + pyRepr(draw) + " is not a readable date"));
+      } else {
+        post[dateSpecs[di][1]] = dparsed;
+      }
+    }
+    if (revisionsCol !== null) {
+      var rc = parseCount(cellOf(cells, revisionsCol));
+      if (!rc.valid) {
+        post.revisionCountInvalid = true;
+        findings.push(Finding(postId, "invalid-revision-count", "error",
+          "revision_count " + pyRepr(cellOf(cells, revisionsCol)) +
+          " is not a valid non-negative whole number, so the revision count checks were skipped for this post"));
+      } else {
+        post.revisionCount = rc.value;
+      }
+    }
+    if (autosavesCol !== null) {
+      var ac = parseCount(cellOf(cells, autosavesCol));
+      if (!ac.valid) {
+        post.autosaveCountInvalid = true;
+        findings.push(Finding(postId, "invalid-autosave-count", "error",
+          "autosave_count " + pyRepr(cellOf(cells, autosavesCol)) +
+          " is not a valid non-negative whole number, so the autosave checks were skipped for this post"));
+      } else if (ac.value !== null) {
+        post.autosaveCount = ac.value;
+      }
+    }
+    if (wordsCol !== null) {
+      var wc = parseCount(cellOf(cells, wordsCol));
+      if (!wc.valid) {
+        post.wordCountInvalid = true;
+        findings.push(Finding(postId, "invalid-word-count", "error",
+          "word_count " + pyRepr(cellOf(cells, wordsCol)) +
+          " is not a valid non-negative whole number, so the ratio check was skipped for this post"));
+      } else {
+        post.wordCount = wc.value;
+      }
+    }
+    if (lengthCol !== null) {
+      var lc = parseCount(cellOf(cells, lengthCol));
+      if (!lc.valid) {
+        post.contentLengthInvalid = true;
+        findings.push(Finding(postId, "invalid-content-length", "error",
+          "content_length " + pyRepr(cellOf(cells, lengthCol)) +
+          " is not a valid non-negative whole number, so the ratio check was skipped for this post"));
+      } else {
+        post.contentLength = lc.value;
+      }
+    }
+    posts.push(post);
+  }
+  return { posts: posts, findings: findings, ratioSource: ratioSource };
+}
+function audit(posts, asOf, ratioSource, maxRevisions, retentionDays, ratioLimit) {
+  var findings = [];
+  var maxRev = BigInt(maxRevisions);
+  posts.forEach(function (post) {
+    var postId = post.id, status = post.status;
+    var revisions = post.revisionCount, autosaves = post.autosaveCount;
+    var oldest = post.oldestRevisionDate, newest = post.newestRevisionDate;
+    if (!post.title) {
+      findings.push(Finding(postId, "missing-title", "error",
+        "post has no title, so it cannot be found by its title in the bloat table"));
+    }
+    if (status && KNOWN_STATUSES.indexOf(status) < 0) {
+      findings.push(Finding(postId, "unknown-status", "warning",
+        "status " + pyRepr(status) + " is not a known status (published, draft, pending, private, trash, scheduled, future), so the post was treated as not published"));
+    }
+    if (!post.revisionCountInvalid && revisions !== null && revisions > maxRev) {
+      findings.push(Finding(postId, "too-many-revisions", "error",
+        "post has " + revisions.toString() + " revisions, more than the cap of " +
+        maxRevisions + ", so old copies should be pruned"));
+    }
+    if (oldest !== null) {
+      var age = daysBetweenFloat(oldest, asOf);
+      if (age > retentionDays) {
+        findings.push(Finding(postId, "stale-revisions", "error",
+          "oldest revision is from " + fmtDate(oldest) + ", " + fmtDays(age) +
+          " days ago, more than the " + retentionDays +
+          " day retention window, so revisions that old should be pruned"));
+      }
+    }
+    if (oldest !== null && newest !== null && newest.micro < oldest.micro) {
+      findings.push(Finding(postId, "newest-before-oldest", "error",
+        "newest_revision_date " + fmtDate(newest) + " is before oldest_revision_date " +
+        fmtDate(oldest) + ", so one of the two dates is wrong"));
+    }
+    if (revisions !== null && revisions > 0n) {
+      if (oldest === null && !post.oldestDateInvalid) {
+        findings.push(Finding(postId, "missing-revision-date", "warning",
+          "post has " + revisions.toString() + " revisions but no oldest revision date, so the retention check was skipped for this post"));
+      }
+      if (newest === null && !post.newestDateInvalid) {
+        findings.push(Finding(postId, "missing-revision-date", "warning",
+          "post has " + revisions.toString() + " revisions but no newest revision date"));
+      }
+    }
+    if (!post.autosaveCountInvalid && revisions !== null && autosaves > revisions) {
+      findings.push(Finding(postId, "autosave-exceeds-revisions", "error",
+        "post has " + autosaves.toString() + " autosaves but only " + revisions.toString() +
+        " revisions, so one of the two counts is wrong"));
+    }
+    if (PUBLISHED_STATUSES.indexOf(status) >= 0) {
+      var rw = ratioFor(post, ratioSource);
+      var ratio = rw[0], words = rw[1];
+      if (ratio !== null && ratio > ratioLimit) {
+        var detail;
+        if (ratioSource === "proxy") {
+          detail = "no word count or content length column was exported, so the ratio is revisions per published version";
+        } else if (ratioSource === "content_length") {
+          detail = "about " + words + " words estimated from the content length";
+        } else {
+          detail = words.toString() + " words";
+        }
+        findings.push(Finding(postId, "high-revision-ratio", "error",
+          "post has " + fmtRatio(ratio) + " revisions per 100 words, above the limit of " +
+          pyFmtFixed(ratioLimit, 2) + " (" + detail +
+          "), so the post is edited far more than its size justifies"));
+      }
+      if (ratioSource === "word_count" && post.wordCount === null && !post.wordCountInvalid) {
+        findings.push(Finding(postId, "missing-word-count", "warning",
+          "post has no word count recorded, so the ratio check was skipped for this post"));
+      } else if (ratioSource === "content_length" && post.contentLength === null && !post.contentLengthInvalid) {
+        findings.push(Finding(postId, "missing-content-length", "warning",
+          "post has no content length recorded, so the ratio check was skipped for this post"));
+      }
+    }
+    if (AUTOSAVE_BLOAT_STATUSES.indexOf(status) >= 0 && !post.autosaveCountInvalid &&
+        revisions !== null && autosaves > 0n && revisions === autosaves) {
+      findings.push(Finding(postId, "autosave-bloat", "warning",
+        "draft has " + revisions.toString() + " revisions and every one is an autosave, so the post is autosave bloat with no real edit saved"));
+    }
+    if (NO_PUBLISHED_VERSION_STATUSES.indexOf(status) >= 0 && revisions !== null &&
+        !post.autosaveCountInvalid && revisions > autosaves) {
+      findings.push(Finding(postId, "revisions-no-published-version", "error",
+        "post has " + (revisions - autosaves).toString() +
+        " real revisions but no published version, so the work exists only as old copies; publish it or delete it"));
+    }
+    var authors = splitAuthors(post.revisionAuthors);
+    authors.forEach(function (entry) {
+      if (isUnknownAuthor(entry)) {
+        findings.push(Finding(postId, "unknown-revision-author", "error",
+          "revision author " + pyRepr(entry) + " is a deleted or unknown user, so those revisions cannot be traced to anyone"));
+      }
+    });
+    if (revisions !== null && revisions > 0n) {
+      if (!authors.length) {
+        findings.push(Finding(postId, "missing-revision-authors", "warning",
+          "post has " + revisions.toString() + " revisions but no revision authors recorded, so the authors cannot be checked"));
+      }
+      if (!post.lastEditor) {
+        findings.push(Finding(postId, "missing-last-editor", "warning",
+          "post has " + revisions.toString() + " revisions but no last editor recorded, so the last edit cannot be traced to anyone"));
+      } else if (isUnknownAuthor(post.lastEditor)) {
+        findings.push(Finding(postId, "unknown-revision-author", "error",
+          "last editor " + pyRepr(post.lastEditor) + " is a deleted or unknown user, so the last edit cannot be traced to anyone"));
+      }
+    }
+  });
+  return findings;
+}
+function truncateTitle(text, width) {
+  if (cpLen(text) <= width) return text;
+  return truncCp(text, width - 3) + "...";
+}
+function bloatTable(posts, findings, ratioSource) {
+  var counts = new Map();
+  findings.forEach(function (f) {
+    counts.set(f.post, (counts.get(f.post) || 0) + 1);
+  });
+  var rows = [];
+  posts.forEach(function (post) {
+    if (!counts.has(post.id)) return;
+    if (post.revisionCount === null) return;
+    var ratio = ratioFor(post, ratioSource)[0];
+    if (PUBLISHED_STATUSES.indexOf(post.status) < 0) ratio = null;
+    rows.push({
+      post: post.id,
+      title: post.title,
+      revisions: post.revisionCount,
+      autosaves: post.autosaveCount,
+      est_rows: post.revisionCount + 1n,
+      oldest: post.oldestRevisionDate !== null ? fmtDate(post.oldestRevisionDate) : "-",
+      ratio: fmtRatio(ratio),
+      findings: counts.get(post.id)
+    });
+  });
+  rows.sort(function (a, b) {
+    if (a.revisions !== b.revisions) return a.revisions > b.revisions ? -1 : 1;
+    if (a.findings !== b.findings) return b.findings - a.findings;
+    return cmpPyStr(a.post, b.post);
+  });
+  return rows;
+}
+function summarize(posts, findings, ratioSource) {
+  function countRule(name) {
+    return findings.filter(function (f) { return f.rule === name; }).length;
+  }
+  var errors = findings.filter(function (f) { return f.severity === "error"; }).length;
+  var warnings = findings.filter(function (f) { return f.severity === "warning"; }).length;
+  var totalRevisions = 0n, totalAutosaves = 0n;
+  posts.forEach(function (post) {
+    if (post.revisionCount !== null) totalRevisions += post.revisionCount;
+    if (!post.autosaveCountInvalid) totalAutosaves += post.autosaveCount;
+  });
+  return {
+    posts: posts.length,
+    findings: findings.length,
+    errors: errors,
+    warnings: warnings,
+    published: posts.filter(function (p) { return PUBLISHED_STATUSES.indexOf(p.status) >= 0; }).length,
+    drafts: posts.filter(function (p) { return p.status === "draft"; }).length,
+    total_revisions: totalRevisions,
+    total_autosaves: totalAutosaves,
+    over_cap: countRule("too-many-revisions"),
+    stale_revisions: countRule("stale-revisions"),
+    high_ratio: countRule("high-revision-ratio"),
+    unknown_authors: countRule("unknown-revision-author"),
+    autosave_bloat: countRule("autosave-bloat"),
+    no_published_version: countRule("revisions-no-published-version"),
+    bloat_table: bloatTable(posts, findings, ratioSource)
+  };
+}
+function renderText(findings, summary) {
+  var lines = findings.map(findingStr);
+  lines.push("");
+  lines.push("Posts: " + summary.posts + ", findings: " + summary.findings +
+    ", errors: " + summary.errors + ", warnings: " + summary.warnings);
+  lines.push("Published: " + summary.published + ", drafts: " + summary.drafts +
+    ", total revisions: " + commaFormat(summary.total_revisions) +
+    ", total autosaves: " + commaFormat(summary.total_autosaves));
+  lines.push("Over cap: " + summary.over_cap + ", stale revisions: " + summary.stale_revisions +
+    ", high ratio: " + summary.high_ratio + ", unknown authors: " + summary.unknown_authors +
+    ", autosave bloat: " + summary.autosave_bloat +
+    ", no published version: " + summary.no_published_version);
+  lines.push("");
+  lines.push("Revision bloat:");
+  lines.push(padRightCp("post", 8) + " " + padRightCp("title", 38) + " " +
+    padLeftCp("revisions", 9) + " " + padLeftCp("autosaves", 9) + " " +
+    padLeftCp("est rows", 8) + " " + padLeftCp("oldest", 12) + " " +
+    padLeftCp("ratio", 6) + " " + padLeftCp("findings", 8));
+  summary.bloat_table.forEach(function (row) {
+    lines.push(padRightCp(row.post, 8) + " " +
+      padRightCp(truncateTitle(row.title, 38), 38) + " " +
+      padLeftCp(row.revisions.toString(), 9) + " " +
+      padLeftCp(row.autosaves.toString(), 9) + " " +
+      padLeftCp(row.est_rows.toString(), 8) + " " +
+      padLeftCp(row.oldest, 12) + " " +
+      padLeftCp(row.ratio, 6) + " " +
+      padLeftCp(String(row.findings), 8));
+  });
+  if (summary.findings === 0) {
+    lines.push("");
+    lines.push("All posts clean.");
+  }
+  return lines.join("\n") + "\n";
+}
+function pyJsonEscape(s) {
+  var out = '"';
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i), ch = s[i];
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (c < 0x20 || c > 0x7e) {
+      var hex = c.toString(16);
+      while (hex.length < 4) hex = "0" + hex;
+      out += "\\u" + hex;
+    } else out += ch;
+  }
+  return out + '"';
+}
+function pyJson(value, ind) {
+  var pad = " ".repeat(ind), pad2 = " ".repeat(ind + 2);
+  if (value === null) return "null";
+  if (value === true) return "true";
+  if (value === false) return "false";
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "number") return String(value);
+  if (value !== null && typeof value === "object" && value.__pyFloat !== undefined) return pyFloatRepr(value.__pyFloat);
+  if (typeof value === "string") return pyJsonEscape(value);
+  if (Array.isArray(value)) {
+    if (!value.length) return "[]";
+    return "[\n" + value.map(function (item) {
+      return pad2 + pyJson(item, ind + 2);
+    }).join(",\n") + "\n" + pad + "]";
+  }
+  var keys = Object.keys(value);
+  if (!keys.length) return "{}";
+  return "{\n" + keys.map(function (k) {
+    return pad2 + pyJsonEscape(k) + ": " + pyJson(value[k], ind + 2);
+  }).join(",\n") + "\n" + pad + "}";
+}
+function renderJson(findings, summary) {
+  // Python builds dict(summary) and then sets report["findings"] to the
+  // findings list, so the "findings" key keeps its summary slot (second)
+  // and every other summary key follows in summary order.
+  var findingsList = findings.map(function (f) {
+    return { organization: f.organization, check: f.check, severity: f.severity, message: f.message };
+  });
+  var finalObj = {};
+  Object.keys(summary).forEach(function (k) {
+    finalObj[k] = k === "findings" ? findingsList : summary[k];
+  });
+  return pyJson(finalObj, 0) + "\n";
+}
+
+function renderJson(findings, summary) {
+  var findingsList = findings.map(function (f) {
+    return { post: f.post, rule: f.rule, severity: f.severity, message: f.message };
+  });
+  var finalObj = {};
+  Object.keys(summary).forEach(function (k) {
+    finalObj[k] = k === "findings" ? findingsList : summary[k];
+  });
+  return pyJson(finalObj, 0) + "\n";
+}
+function parseIntOption(v, defNum, flagName) {
+  if (v === undefined || v === null || v === "") return defNum;
+  if (typeof v === "number") {
+    if (Number.isInteger(v)) return v;
+    throw new Error("argument " + flagName + ": invalid int value: " + pyRepr(String(v)));
+  }
+  var t = pyStrip(String(v));
+  if (/^[+-]?[0-9](?:_?[0-9])*$/.test(t)) {
+    return Number(t.replace(/_/g, ""));
+  }
+  throw new Error("argument " + flagName + ": invalid int value: " + pyRepr(String(v)));
+}
+
+function parseFloatOption(v, defNum, flagName) {
+  if (v === undefined || v === null || v === "") return defNum;
+  if (typeof v === "number") return v;
+  var t = pyStrip(String(v));
+  var m = /^([+-]?)(inf(inity)?|nan)$/i.exec(t);
+  if (m) {
+    if (/nan/i.test(m[2])) return NaN;
+    return m[1] === "-" ? -Infinity : Infinity;
+  }
+  if (/^[+-]?((\d(_?\d)*)(\.(\d(_?\d)*)?)?|\.(\d(_?\d)*))([eE][+-]?(\d(_?\d)*))?$/.test(t)) {
+    return Number(t.replace(/_/g, ""));
+  }
+  throw new Error("argument " + flagName + ": invalid float value: " + pyRepr(String(v)));
+}
+window.runTool = function (csvText, options) {
+  options = options || {};
+  try {
+    var maxRevisions = parseIntOption(options.maxRevisions, 10, "--max-revisions");
+    if (maxRevisions < 0) return "ERROR: --max-revisions must be at least 0\n";
+    var retentionDays = parseIntOption(options.retentionDays, 365, "--retention-days");
+    if (retentionDays < 0) return "ERROR: --retention-days must be at least 0\n";
+    var ratioLimit = parseFloatOption(options.ratioLimit, 3.0, "--ratio-limit");
+    if (ratioLimit < 0) return "ERROR: --ratio-limit must be at least 0\n";
+    var asOf;
+    if (options.asOf === undefined || options.asOf === null || String(options.asOf) === "") {
+      asOf = nowTs();
+    } else {
+      asOf = parseTimestamp(String(options.asOf));
+      if (asOf === null) {
+        return "ERROR: --as-of " + pyRepr(String(options.asOf)) + " is not a readable date\n";
+      }
+    }
+    var parsed = parsePosts(csvText === undefined || csvText === null ? "" : String(csvText));
+    var findings = parsed.findings.concat(
+      audit(parsed.posts, asOf, parsed.ratioSource, maxRevisions, retentionDays, ratioLimit));
+    var summary = summarize(parsed.posts, findings, parsed.ratioSource);
+    if (options.json) return renderJson(findings, summary);
+    return renderText(findings, summary);
+  } catch (e) {
+    return "ERROR: " + e.message + "\n";
+  }
+};
+</script>
+<script>
+var SAMPLE = "post_id,title,status,revision_count,autosave_count,oldest_revision_date,newest_revision_date,revision_authors,last_editor,word_count\nR-101,How to Speed Up WordPress,published,42,3,2023-03-15,2026-11-20,amir; sara; deleted user,amir,1450\nR-102,Fixing WooCommerce Checkout Errors,published,8,0,2026-06-10,2026-10-20,amir; sara,sara,980\nR-103,WordPress Security Checklist,published,25,2,2024-01-05,2026-11-09,amir,amir,180\nR-104,Best Free SEO Plugins,published,10,1,2025-12-03,2026-11-01,amir; unknown,amir,420\nR-105,How to Speed Up WordPress,draft,6,6,2026-08-01,2026-11-10,amir,amir,300\nR-106,Migrate WordPress to a New Host,published,12,0,2026-01-20,2026-11-10,amir; sara,sara,250\nR-107,WooCommerce Payment Gateways Explained,published,11,0,2025-12-02,2026-11-05,amir,amir,2100\nR-108,Draft: Black Friday Deals Roundup,draft,9,2,2026-09-01,2026-11-15,amir,amir,300\nR-109,WordPress 6.8 New Features,published,3,0,2026-11-01,2026-10-15,amir,amir,640\nR-110,Fixing the White Screen of Death,published,5,0,2026-03-01,2026-11-12,amir,deleted user,95\nR-111,How to Add Google Analytics,published,15,5,2025-09-10,2026-11-10,sara; amir,sara,520\nR-112,Contact Form 7 vs WPForms,published,2,0,2026-07-01,2026-11-05,,,1100\nR-113,WordPress Multisite Setup Guide,published,31,4,2024-02-10,2026-11-08,amir; sara; guest,amir,1750\nR-114,Best Free SEO Plugins,published,1,0,2026-08-15,2026-11-14,amir,amir,760\nR-115,How to Back Up WordPress,published,0,0,,,,,890\nR-116,Draft: Holiday Gift Guide,draft,4,4,2026-11-10,2026-11-10,amir,amir,450\nR-117,Fixing WooCommerce Checkout Errors,published,18,0,2026-04-01,2026-11-02,amir,amir,640\nR-118,WordPress Caching Explained,published,7,0,2026-09-01,2026-11-15,amir,amir,280\nR-119,Elementor vs Gutenberg,published,3,0,2026-11-02,2026-11-16,amir,amir,100\nR-120,WordPress Security Checklist,published,6,0,2026-06-01,2026-11-09,amir,amir,200\nR-121,How to Use WP-CLI,published,4,0,not-a-date,2026-11-20,amir,amir,430\nR-122,WordPress Image Optimization,published,abc,0,2026-08-01,2026-11-03,amir,amir,4400\nR-123,Bad Row,2026-11-01,2026-11-02\nR-124,WordPress Database Cleanup,published,8,10,2026-10-10,2026-11-17,amir,amir,920\nR-125,,published,14,0,2026-07-15,2026-11-11,amir,amir,540\nR-126,Scheduled: 2026 Gift Guide,scheduled,2,0,2026-11-17,2026-11-17,amir,amir,700\nR-127,WordPress REST API Basics,published,10,0,2025-12-03,2026-11-20,amir,amir,1340\nR-128,Draft: Old Plugin Review,draft,12,1,2024-12-01,2026-11-01,amir,amir,200\nR-129,Pending: Summer Sale Page,pending,5,0,2026-10-01,2026-11-18,amir,amir,800\nR-130,Old Page in Trash,trash,20,0,2023-05-01,2026-05-01,amir; user 0,amir,600\nR-131,WordPress Database Optimization,published,6,0,2026-10-01,2026-11-20,amir,amir,\nR-132,WordPress Cron Jobs,published,3,x,2026-09-01,2026-11-12,amir,amir,500\nR-133,Old Archived Page,archived,2,0,2026-10-01,2026-11-10,amir,amir,400\n";
+var inputEl = document.getElementById("input");
+var outEl = document.getElementById("out");
+var formatEl = document.getElementById("opt-format");
+var asOfEl = document.getElementById("opt-asof");
+var maxEl = document.getElementById("opt-max");
+var retentionEl = document.getElementById("opt-retention");
+var ratioEl = document.getElementById("opt-ratio");
+var lastReport = "";
+function readFileInto(el, input) {
+  input.addEventListener("change", function (ev) {
+    var f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () { el.value = String(reader.result || ""); };
+    reader.readAsText(f);
+  });
+}
+readFileInto(inputEl, document.getElementById("file"));
+function runNow() {
+  var options = {
+    maxRevisions: maxEl.value,
+    retentionDays: retentionEl.value,
+    ratioLimit: ratioEl.value,
+    asOf: asOfEl.value,
+    json: formatEl.value === "json"
+  };
+  try {
+    lastReport = window.runTool(inputEl.value, options);
+    outEl.textContent = lastReport;
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+}
+function loadSample() {
+  inputEl.value = SAMPLE;
+  maxEl.value = "10";
+  retentionEl.value = "365";
+  ratioEl.value = "3";
+  asOfEl.value = "2026-12-03";
+}
+document.getElementById("sample").addEventListener("click", function () {
+  loadSample();
+  runNow();
+});
+document.getElementById("run").addEventListener("click", runNow);
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = formatEl.value === "json" ? "wp-revision-report.json" : "wp-revision-report.txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+loadSample();
+runNow();
+</script>
+</body>
+</html>
