@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wp-revision-doctor"
+version = "1.0.0"
+description = "Audit a WordPress post revisions CSV export for posts over a revision cap, stale revisions, high revision-to-content ratios, revisions by deleted or unknown users, autosave-only bloat on drafts, and posts with revisions but no published version"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+[project.scripts]
+wp-revision-doctor = "wp_revision_doctor:main_entry"
+
+[tool.setuptools]
+py-modules = ["wp_revision_doctor"]
