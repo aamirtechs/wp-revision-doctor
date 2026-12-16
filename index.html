@@ -956,6 +956,7 @@ window.runTool = function (csvText, options) {
     var retentionDays = parseIntOption(options.retentionDays, 365, "--retention-days");
     if (retentionDays < 0) return "ERROR: --retention-days must be at least 0\n";
     var ratioLimit = parseFloatOption(options.ratioLimit, 3.0, "--ratio-limit");
+    if (!Number.isFinite(ratioLimit)) return "ERROR: --ratio-limit must be finite\n";
     if (ratioLimit < 0) return "ERROR: --ratio-limit must be at least 0\n";
     var asOf;
     if (options.asOf === undefined || options.asOf === null || String(options.asOf) === "") {
