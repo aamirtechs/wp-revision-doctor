@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Reject non-finite revision ratio limits instead of silently skipping checks.
+
 ## 1.0.0 - 2026-12-03
 
 Initial release.

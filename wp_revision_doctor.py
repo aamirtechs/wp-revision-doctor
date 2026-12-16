@@ -59,6 +59,7 @@ Usage:
 import argparse
 import csv
 import json
+import math
 import re
 import sys
 from datetime import datetime, timezone
@@ -784,6 +785,8 @@ def parse_float_arg(text):
     except ValueError:
         raise argparse.ArgumentTypeError(
             "%r is not a valid number" % text)
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError("value must be finite")
     if value < 0:
         raise argparse.ArgumentTypeError(
             "value must be at least 0")

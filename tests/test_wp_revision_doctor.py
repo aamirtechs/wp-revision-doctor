@@ -775,6 +775,13 @@ class TestCli(unittest.TestCase):
                                   "-1")
         self.assertEqual(code, 2)
 
+    def test_ratio_limit_rejects_non_finite_numbers(self):
+        for value in ("nan", "inf", "1e999"):
+            with self.subTest(value=value):
+                code, _, err = run_cli(CLEAN_PATH, "--ratio-limit", value)
+                self.assertEqual(code, 2)
+                self.assertIn("--ratio-limit", err)
+
     def test_ratio_limit_flag_rejected_when_negative(self):
         code, _out, err = run_cli(CLEAN_PATH, "--ratio-limit",
                                   "-1")
